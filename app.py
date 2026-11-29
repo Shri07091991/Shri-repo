@@ -20,7 +20,7 @@ client = genai.Client(api_key=KEY)
 
 def gen(contents, system=None, tools=None, json_out=False):
     """One Gemini call with retry on rate limits (free tier is ~10 requests/min)."""
-    cfg = types.GenerateContentConfig(system_instruction=system, tools=tools, temperature=0.1, max_output_tokens=8192,
+    cfg = types.GenerateContentConfig(system_instruction=system, tools=tools, temperature=0.1, max_output_tokens=24000,
                                       response_mime_type="application/json" if json_out else None,
                                       automatic_function_calling=types.AutomaticFunctionCallingConfig(maximum_remote_calls=8) if tools else None)
     for i in range(4):
@@ -83,21 +83,28 @@ if page.startswith("1"):
 elif page.startswith("2"):
     st.header("Vendor inbox: whatever they send, as they send it")
     ref = st.file_uploader("Optional reference: last year's PO rates (CSV) so 'same as last year' can be resolved", type=["csv"])
-    if ref: S["ref"] = ref.getvalue().decode("utf-8", "ignore")
+    if ref: S["ref"] = ref.getvalue().decode("utf-8", "ignore"); S["ref_name"] = ref.name
     files = st.file_uploader("Drop vendor responses (xlsx, pdf, docx, jpg/png, eml, txt)", accept_multiple_files=True)
     if files and st.button("Read all responses", type="primary"):
         for f in files:
             data = f.getvalue()
             if "attachment" in f.name.lower(): continue  # supporting docs are listed, not priced
-            h = hashlib.md5(data + S["ref"].encode() + json.dumps(S["rfx"]["lines"]).encode()).hexdigest()
+            if f.name.lower().endswith(".csv"): S["ref"] = data.decode("utf-8", "ignore"); S["ref_name"] = f.name; continue  # price lists are reference data
+            h = hashlib.md5(data + S["ref"].encode() + json.dumps(S["rfx"]["lines"]).encode() + (core.EXTRACT_PROMPT_JSON + MODEL).encode()).hexdigest()
             cp = CACHE / f"{h}.json"
             if cp.exists(): S["recs"][f.name] = json.loads(cp.read_text()); continue
             with st.spinner(f"Reading {f.name} ..."):
                 content = [{"type": "text", "text": core.EXTRACT_PROMPT_JSON + "\n\nRFx lines:\n" + json.dumps(S["rfx"]["lines"], ensure_ascii=False) +
-                            "\n\nRFx questionnaire (0-based):\n" + json.dumps(S["rfx"]["questionnaire"]) +
-                            (f"\n\nReference price list (buyer's records, NOT the vendor's quote):\n{S['ref']}" if S["ref"] else "") +
+                            "\n\nRFx questionnaire (use these 0-based indexes as q_index):\n" + "\n".join(f"{i}: {q}" for i, q in enumerate(S["rfx"]["questionnaire"])) +
+                            (core.REF_RULE + f"\n\nReference price list for the vendor in file '{S.get('ref_name', 'unknown')}' (buyer's records, NOT a vendor quote):\n{S['ref']}" if S["ref"] else "") +
                             f"\n\nVendor file name: {f.name}"}] + core.file_blocks(f.name, data)
-                rec = core.clean_record(core.jparse(gen([types.Content(role="user", parts=to_parts(content))], json_out=True)))
+                try:
+                    raw = gen([types.Content(role="user", parts=to_parts(content))], json_out=True)
+                    rec = core.clean_record(core.jparse(raw))
+                except Exception as e:
+                    st.error(f"Could not read {f.name}: {type(e).__name__}: {str(e)[:300]}. Try again in a minute (free-tier limit) or re-upload."); continue
+                taken = {r["vendor_name"] for k, r in S["recs"].items() if k != f.name}
+                if rec["vendor_name"] in taken: rec["vendor_name"] += f" ({f.name.split('_')[0]})"
                 cp.write_text(json.dumps(rec)); S["recs"][f.name] = rec
         st.rerun()
     for name, rec in S["recs"].items():
@@ -120,7 +127,8 @@ elif page.startswith("3"):
         mark = "⚠️" if any("verify" in f for f in r.warns) else "≈" if r.status == "inferred" else "✓" if r.confidence == "high" else "?"
         return f"{mark} {r.unit_price_inr:,.2f}"
     disp = df.assign(c=df.apply(cell, axis=1)).pivot(index="line_no", columns="vendor", values="c")
-    disp.insert(0, "line", [l["name"] for l in S["rfx"]["lines"]])
+    names = {l["no"]: l["name"] for l in S["rfx"]["lines"]}
+    disp.insert(0, "line", [names.get(i, str(i)) for i in disp.index])
     st.dataframe(disp.style.apply(lambda col: ["background-color:#d7f0dc" if (col.name in piv and not pd.isna(piv[col.name].get(i)) and piv[col.name].get(i) == piv.loc[i].min()) else "" for i in col.index]
                                   if col.name != "line" else [""] * len(col), axis=0), height=620)
     st.caption("✓ high confidence · ? low confidence · ≈ inferred from reference data · ⚠️ outlier vs other vendors · ❓ unreadable · green = cheapest per line")

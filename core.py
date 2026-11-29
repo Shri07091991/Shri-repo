@@ -81,6 +81,13 @@ def file_blocks(name, data):
     return [{"type": "text", "text": data.decode("utf-8", "ignore")}]
 
 
+def norm_cur(s):
+    s = str(s or "INR").upper()
+    if "USD" in s or "$" in s or "DOLLAR" in s: return "USD"
+    if any(k in s for k in ("INR", "RS", "₹", "RUPEE")): return "INR"
+    return s.strip() or "INR"
+
+
 def build_frames(rfx, recs, fx, freight_pct=0.0, apply_rebate=False):
     """recs: {file_key: extraction}. Returns (long_df, vendor_df). Deterministic; every flag is explained."""
     gate = rfx.get("gate_questions", [])
@@ -90,7 +97,7 @@ def build_frames(rfx, recs, fx, freight_pct=0.0, apply_rebate=False):
         for ln in rfx["lines"]:
             x = q.get(ln["no"], {"status": "not_quoted", "confidence": "high", "evidence": "", "note": ""})
             warns, unit = [], None
-            price, basis, cur = x.get("price"), x.get("basis", "unknown"), (x.get("currency") or "INR").upper().replace("₹", "INR").replace("RS", "INR")
+            price, basis, cur = x.get("price"), x.get("basis", "unknown"), norm_cur(x.get("currency"))
             if x["status"] in ("quoted", "inferred") and price is not None:
                 if basis not in DIV: warns.append("unit basis unknown")
                 elif ln["uom"] == "kg" and basis != "per_kg": warns.append(f"RFx unit is kg but vendor basis is {basis}")
@@ -133,13 +140,18 @@ def build_frames(rfx, recs, fx, freight_pct=0.0, apply_rebate=False):
 
 def run_python(code, ctx):
     """Demo-grade sandbox for the analyst agent: runs model-written pandas on the extracted data."""
-    import matplotlib; matplotlib.use("Agg"); import matplotlib.pyplot as plt
-    safe = {k: __builtins__[k] if isinstance(__builtins__, dict) else getattr(__builtins__, k)
-            for k in ("len", "range", "min", "max", "sum", "round", "sorted", "list", "dict", "set", "enumerate", "zip", "abs", "str", "float", "int", "print", "any", "all")}
-    env = dict(ctx, pd=pd, np=np, plt=plt, result=None, fig=None)
+    import matplotlib; matplotlib.use("Agg"); import matplotlib.pyplot as plt, builtins, math, re, json, datetime, statistics, collections
+    ok = {"pandas", "numpy", "matplotlib", "matplotlib.pyplot", "math", "re", "json", "datetime", "statistics", "collections", "itertools"}
+    def _imp(name, *a, **k):
+        if name.split(".")[0] not in {m.split(".")[0] for m in ok}: raise ImportError(f"import of {name} is not allowed")
+        return builtins.__import__(name, *a, **k)
+    names = ("len range min max sum round sorted list dict set tuple enumerate zip abs str float int bool print any all map filter reversed "
+             "isinstance type repr format pow divmod next iter slice frozenset getattr hasattr Exception ValueError KeyError TypeError").split()
+    safe = {k: getattr(builtins, k) for k in names}; safe["__import__"] = _imp
+    env = dict(ctx, __builtins__=safe, pd=pd, np=np, plt=plt, math=math, result=None, fig=None)  # ONE namespace so lambdas see variables
     buf = io.StringIO()
     try:
-        with contextlib.redirect_stdout(buf): exec(code, {"__builtins__": safe}, env)
+        with contextlib.redirect_stdout(buf): exec(code, env)
         out = (buf.getvalue() or "")[:4000]
         res = env.get("result")
         if isinstance(res, pd.DataFrame): out += "\nresult (first 40 rows):\n" + res.head(40).to_string()
@@ -154,6 +166,8 @@ EXTRACT_SHAPE = """Return ONLY one JSON object (no markdown) with exactly this s
 "terms": {"freight": "included|extra|unknown", "gst": "included|extra|unknown", "payment_days": null, "validity_days": null, "fx_rate_stated": null, "rebate_pct": null, "rebate_threshold_inr": null, "rebate_text": ""},
 "questionnaire": [{"q_index": 0, "answer": "...", "normalized": "yes|no|unclear|not_answered"}], "issues": ["..."]}
 price is null when not quoted or unreadable."""
+REF_RULE = ("\n\nIMPORTANT about the reference price list: it holds ONE vendor's earlier PO rates (named below). Use it ONLY if THIS vendor's own response explicitly says to reuse "
+            "earlier/last-year rates AND the response is from that vendor. NEVER use it to fill gaps, unreadable cells or missing lines for any other vendor.")
 EXTRACT_PROMPT_JSON = EXTRACT_PROMPT.replace("Always finish by calling record_quote.", EXTRACT_SHAPE)
 
 
@@ -178,4 +192,13 @@ def clean_record(rec):
                           confidence=l.get("confidence") if l.get("confidence") in ("high", "medium", "low") else "low",
                           evidence=str(l.get("evidence") or ""), note=str(l.get("note") or "")))
     return dict(vendor_name=str(rec.get("vendor_name") or "Unknown vendor"), lines=lines, terms=rec.get("terms") or {},
-                questionnaire=[q for q in (rec.get("questionnaire") or []) if isinstance(q, dict) and "q_index" in q], issues=[str(i) for i in rec.get("issues") or []])
+                questionnaire=_clean_q(rec.get("questionnaire")), issues=[str(i) for i in rec.get("issues") or []])
+
+
+def _clean_q(qs):
+    out = []
+    for q in qs or []:
+        try: out.append(dict(q_index=int(q["q_index"]), answer=str(q.get("answer") or ""),
+                             normalized=q.get("normalized") if q.get("normalized") in ("yes", "no", "unclear", "not_answered") else "unclear"))
+        except Exception: continue
+    return out
