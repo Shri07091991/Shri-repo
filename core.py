@@ -147,3 +147,35 @@ def run_python(code, ctx):
         return out or "(no output - assign to `result` or print)", res, env.get("fig")
     except Exception as e:
         return f"ERROR: {type(e).__name__}: {e}", None, None
+
+
+EXTRACT_SHAPE = """Return ONLY one JSON object (no markdown) with exactly this shape, including an entry in "lines" for EVERY RFx line_no (use not_quoted when absent):
+{"vendor_name": "...", "lines": [{"line_no": 1, "status": "quoted|inferred|not_quoted|unreadable", "price": 12.5, "currency": "INR|USD", "basis": "per_piece|per_100|per_1000|per_kg|per_set|unknown", "confidence": "high|medium|low", "evidence": "cell ref / page / short snippet", "note": ""}],
+"terms": {"freight": "included|extra|unknown", "gst": "included|extra|unknown", "payment_days": null, "validity_days": null, "fx_rate_stated": null, "rebate_pct": null, "rebate_threshold_inr": null, "rebate_text": ""},
+"questionnaire": [{"q_index": 0, "answer": "...", "normalized": "yes|no|unclear|not_answered"}], "issues": ["..."]}
+price is null when not quoted or unreadable."""
+EXTRACT_PROMPT_JSON = EXTRACT_PROMPT.replace("Always finish by calling record_quote.", EXTRACT_SHAPE)
+
+
+def jparse(text):
+    import json, re
+    t = re.sub(r"^```(?:json)?|```$", "", (text or "").strip(), flags=re.M).strip()
+    return json.loads(t)
+
+
+def clean_record(rec):
+    """Model output is untrusted: fill defaults, drop malformed lines, never crash the grid."""
+    rec = rec if isinstance(rec, dict) else {}
+    lines = []
+    for l in rec.get("lines") or []:
+        try: ln = int(l["line_no"])
+        except Exception: continue
+        st = l.get("status") if l.get("status") in ("quoted", "inferred", "not_quoted", "unreadable") else "unreadable"
+        p = l.get("price")
+        try: p = float(p) if p is not None else None
+        except Exception: p, st = None, "unreadable"
+        lines.append(dict(line_no=ln, status=st, price=p, currency=str(l.get("currency") or "INR"), basis=l.get("basis") or "unknown",
+                          confidence=l.get("confidence") if l.get("confidence") in ("high", "medium", "low") else "low",
+                          evidence=str(l.get("evidence") or ""), note=str(l.get("note") or "")))
+    return dict(vendor_name=str(rec.get("vendor_name") or "Unknown vendor"), lines=lines, terms=rec.get("terms") or {},
+                questionnaire=[q for q in (rec.get("questionnaire") or []) if isinstance(q, dict) and "q_index" in q], issues=[str(i) for i in rec.get("issues") or []])

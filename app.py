@@ -2,18 +2,41 @@ import os, json, hashlib, io
 from pathlib import Path
 import pandas as pd
 import streamlit as st
-import anthropic
+import time, base64
+from google import genai
+from google.genai import types
 import core
 
-MODEL = "claude-sonnet-4-6"
+MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
 HERE = Path(__file__).parent
 CACHE = HERE / ".cache"; CACHE.mkdir(exist_ok=True)
 st.set_page_config(page_title="Kill the Quote Spreadsheet", layout="wide")
 
-try: KEY = st.secrets["ANTHROPIC_API_KEY"]
-except Exception: KEY = os.getenv("ANTHROPIC_API_KEY")
-if not KEY: st.error("Set ANTHROPIC_API_KEY (Streamlit secrets or env var)."); st.stop()
-client = anthropic.Anthropic(api_key=KEY)
+try: KEY = st.secrets["GEMINI_API_KEY"]
+except Exception: KEY = os.getenv("GEMINI_API_KEY")
+if not KEY: st.error("Set GEMINI_API_KEY (Streamlit secrets or env var)."); st.stop()
+client = genai.Client(api_key=KEY)
+
+
+def gen(contents, system=None, tools=None, json_out=False):
+    """One Gemini call with retry on rate limits (free tier is ~10 requests/min)."""
+    cfg = types.GenerateContentConfig(system_instruction=system, tools=tools, temperature=0.1, max_output_tokens=8192,
+                                      response_mime_type="application/json" if json_out else None,
+                                      automatic_function_calling=types.AutomaticFunctionCallingConfig(maximum_remote_calls=8) if tools else None)
+    for i in range(4):
+        try: return client.models.generate_content(model=MODEL, contents=contents, config=cfg).text or ""
+        except Exception as e:
+            if ("429" in str(e) or "503" in str(e)) and i < 3: time.sleep(20 * (i + 1)); continue
+            raise
+
+
+def to_parts(blocks):
+    return [types.Part(text=b["text"]) if b["type"] == "text" else
+            types.Part.from_bytes(data=base64.b64decode(b["source"]["data"]), mime_type=b["source"]["media_type"]) for b in blocks]
+
+
+def hist_of(msgs, key):
+    return [types.Content(role="user" if m["role"] == "user" else "model", parts=[types.Part(text=m[key])]) for m in msgs]
 
 S = st.session_state
 S.setdefault("rfx", json.loads((HERE / "rfx_seed.json").read_text()) if (HERE / "rfx_seed.json").exists() else {"category": "", "lines": [], "questionnaire": [], "terms": {}})
@@ -43,14 +66,11 @@ if page.startswith("1"):
         if p := st.chat_input("e.g. 'Drop line 3 and add a question on water-based inks'"):
             S["copilot"].append({"role": "user", "content": p})
             sysmsg = ("You are an RFx co-pilot for an Indian category buyer. Current RFx JSON:\n" + json.dumps(S["rfx"], ensure_ascii=False) +
-                      "\nWhen the buyer asks for a change, call set_rfx with the FULL updated RFx, then say briefly what changed and flag gaps "
+                      "\nWhen the buyer asks for a change, return JSON {\"reply\": \"...\", \"rfx\": <the FULL updated RFx object with keys category, lines[no,name,qty,uom], questionnaire, gate_questions, terms; or null if unchanged>}. In reply say briefly what changed and flag gaps "
                       "(missing specs, ambiguous units, unclear quantities). Ask at most one question.")
-            api_msgs = [m for m in S["copilot"]]
-            r = client.messages.create(model=MODEL, max_tokens=4000, system=sysmsg, tools=[core.RFX_TOOL], messages=api_msgs)
-            text = "".join(b.text for b in r.content if b.type == "text")
-            for b in r.content:
-                if b.type == "tool_use": S["rfx"] = b.input; S["rfx"].setdefault("gate_questions", [0, 2])
-            S["copilot"].append({"role": "assistant", "content": text or "Updated the RFx."}); st.rerun()
+            out = core.jparse(gen(hist_of(S["copilot"], "content"), system=sysmsg, json_out=True))
+            if out.get("rfx"): S["rfx"] = out["rfx"]; S["rfx"].setdefault("gate_questions", [0, 2])
+            S["copilot"].append({"role": "assistant", "content": out.get("reply") or "Updated the RFx."}); st.rerun()
     with right:
         st.subheader(S["rfx"].get("category", "RFx"))
         st.dataframe(pd.DataFrame(S["rfx"]["lines"]), height=330, hide_index=True)
@@ -73,13 +93,11 @@ elif page.startswith("2"):
             cp = CACHE / f"{h}.json"
             if cp.exists(): S["recs"][f.name] = json.loads(cp.read_text()); continue
             with st.spinner(f"Reading {f.name} ..."):
-                content = [{"type": "text", "text": core.EXTRACT_PROMPT + "\n\nRFx lines:\n" + json.dumps(S["rfx"]["lines"], ensure_ascii=False) +
+                content = [{"type": "text", "text": core.EXTRACT_PROMPT_JSON + "\n\nRFx lines:\n" + json.dumps(S["rfx"]["lines"], ensure_ascii=False) +
                             "\n\nRFx questionnaire (0-based):\n" + json.dumps(S["rfx"]["questionnaire"]) +
                             (f"\n\nReference price list (buyer's records, NOT the vendor's quote):\n{S['ref']}" if S["ref"] else "") +
                             f"\n\nVendor file name: {f.name}"}] + core.file_blocks(f.name, data)
-                r = client.messages.create(model=MODEL, max_tokens=8000, tools=[core.EXTRACT_TOOL],
-                                           tool_choice={"type": "tool", "name": "record_quote"}, messages=[{"role": "user", "content": content}])
-                rec = next(b.input for b in r.content if b.type == "tool_use")
+                rec = core.clean_record(core.jparse(gen([types.Content(role="user", parts=to_parts(content))], json_out=True)))
                 cp.write_text(json.dumps(rec)); S["recs"][f.name] = rec
         st.rerun()
     for name, rec in S["recs"].items():
@@ -115,8 +133,8 @@ elif page.startswith("3"):
     todo = df[(df.vendor == v) & df.needs_review]
     if len(todo) and st.button(f"Draft clarification email to {v} ({len(todo)} cells)"):
         items = "\n".join(f"- Line {r.line_no} {r.description}: {r.note or ', '.join(r.warns) or r.status}" for r in todo.itertuples())
-        m = client.messages.create(model=MODEL, max_tokens=900, messages=[{"role": "user", "content": f"Draft a short, polite procurement email to {v} asking them to confirm these items in writing (unit basis, price, or missing lines):\n{items}"}])
-        st.text_area("Draft", m.content[0].text, height=260)
+        m = gen(f"Draft a short, polite procurement email to {v} asking them to confirm these items in writing (unit basis, price, or missing lines):\n{items}")
+        st.text_area("Draft", m, height=260)
 
 # ---------------- 4. Analyst ----------------
 else:
@@ -140,19 +158,12 @@ Vendor quality gate: `vend.quality_gate` is Cleared / Not cleared / Unverified. 
 Rules: always state coverage (a vendor missing lines is not comparable on totals); say which cells are inferred/low-confidence/flagged and how much money rides on them;
 when a scenario drops vendors or lines, recompute rather than eyeball; end award suggestions with the assumptions and the 2-3 things to verify before committing.
 Assign tables to `result` and optional matplotlib figures to `fig`. Be concise; the buyer is senior."""
-        msgs = [{"role": m["role"], "content": m["text"]} for m in S["analyst"]]
         ctx = dict(df=d, vend=vend)
-        for _ in range(8):
-            r = client.messages.create(model=MODEL, max_tokens=4000, system=sysmsg, tools=[{"name": "run_python", "description": "Run pandas code over df and vend. Assign table to `result`, optional matplotlib fig to `fig`.",
-                    "input_schema": {"type": "object", "required": ["code"], "properties": {"code": {"type": "string"}}}}], messages=msgs)
-            msgs.append({"role": "assistant", "content": r.content})
-            calls = [b for b in r.content if b.type == "tool_use"]
-            if not calls: break
-            outs = []
-            for b in calls:
-                out, res, fig = core.run_python(b.input["code"], ctx)
-                if isinstance(res, pd.DataFrame): S["last_result"] = res
-                if fig is not None: S["last_fig"] = fig
-                outs.append({"type": "tool_result", "tool_use_id": b.id, "content": out})
-            msgs.append({"role": "user", "content": outs})
-        S["analyst"].append({"role": "assistant", "text": "".join(b.text for b in r.content if b.type == "text") or "(no answer)"}); st.rerun()
+        def run_python(code: str) -> str:
+            """Run pandas code over df and vend. Assign a result table to `result` and an optional matplotlib figure to `fig`. Returns printed output."""
+            out, res, fig = core.run_python(code, ctx)
+            if isinstance(res, pd.DataFrame): S["last_result"] = res
+            if fig is not None: S["last_fig"] = fig
+            return out
+        ans = gen(hist_of(S["analyst"], "text"), system=sysmsg, tools=[run_python])
+        S["analyst"].append({"role": "assistant", "text": ans or "(no answer)"}); st.rerun()
