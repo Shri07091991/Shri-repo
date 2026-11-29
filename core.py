@@ -1,0 +1,149 @@
+"""Pure logic (no Streamlit): extraction schema, deterministic normalization, validation, analyst sandbox.
+Design rule: the LLM reads documents; code does the arithmetic."""
+import base64, io, contextlib
+import numpy as np
+import pandas as pd
+
+DIV = {"per_piece": 1, "per_set": 1, "per_kg": 1, "per_100": 100, "per_1000": 1000}
+PIECE_BASES = {"per_piece", "per_set", "per_100", "per_1000"}
+
+EXTRACT_TOOL = {
+    "name": "record_quote",
+    "description": "Record everything a vendor response says, mapped to the RFx line numbers.",
+    "input_schema": {"type": "object", "required": ["vendor_name", "lines", "terms", "questionnaire", "issues"], "properties": {
+        "vendor_name": {"type": "string"},
+        "lines": {"type": "array", "items": {"type": "object", "required": ["line_no", "status", "confidence", "evidence"], "properties": {
+            "line_no": {"type": "integer"},
+            "status": {"type": "string", "enum": ["quoted", "inferred", "not_quoted", "unreadable"]},
+            "price": {"type": ["number", "null"], "description": "Number exactly as written by the vendor, before any conversion"},
+            "currency": {"type": "string"},
+            "basis": {"type": "string", "enum": ["per_piece", "per_100", "per_1000", "per_kg", "per_set", "unknown"]},
+            "confidence": {"type": "string", "enum": ["high", "medium", "low"]},
+            "evidence": {"type": "string", "description": "Where this came from: cell ref / page / short verbatim snippet"},
+            "note": {"type": "string"}}}},
+        "terms": {"type": "object", "properties": {
+            "freight": {"type": "string", "enum": ["included", "extra", "unknown"]},
+            "gst": {"type": "string", "enum": ["included", "extra", "unknown"]},
+            "payment_days": {"type": ["integer", "null"]}, "validity_days": {"type": ["integer", "null"]},
+            "fx_rate_stated": {"type": ["number", "null"]},
+            "rebate_pct": {"type": ["number", "null"]}, "rebate_threshold_inr": {"type": ["number", "null"]},
+            "rebate_text": {"type": "string"}}},
+        "questionnaire": {"type": "array", "items": {"type": "object", "required": ["q_index", "answer", "normalized"], "properties": {
+            "q_index": {"type": "integer", "description": "0-based index into the RFx questionnaire"},
+            "answer": {"type": "string"}, "normalized": {"type": "string", "enum": ["yes", "no", "unclear", "not_answered"]}}}},
+        "issues": {"type": "array", "items": {"type": "string"}, "description": "Anything ambiguous, missing or contradictory the buyer should know"}}}}
+
+EXTRACT_PROMPT = """You extract a vendor's quote for a buyer who may commit crores of rupees on it. Accuracy and honesty beat completeness.
+Map every vendor item to the RFx line_no below (vendors use their own wording, e.g. '3P' = 3-ply). Rules:
+- Record price EXACTLY as written, with the unit basis the vendor used (per piece, per 100, per kg...). Never convert yourself.
+- Never invent. If a line is absent -> status not_quoted. If it is illegible/obscured -> unreadable with price null.
+- If a price can only be derived from another document (e.g. 'rest same as last year' + a reference price list) -> status inferred, confidence medium, cite the reference row in evidence.
+- Quantity discounts/rebates, freight, GST, FX, payment terms often hide in footnotes or prose: capture them in terms and mention the text.
+- Answer questionnaire items only from what the vendor actually said; otherwise not_answered. 'In progress' is not 'yes'.
+- Use confidence low when you are guessing at the unit basis, a smudged digit, or a vague description match. Add anything doubtful to issues.
+Always finish by calling record_quote."""
+
+RFX_TOOL = {"name": "set_rfx", "description": "Replace the current RFx draft with the full updated version.",
+            "input_schema": {"type": "object", "required": ["category", "lines", "questionnaire", "terms"], "properties": {
+                "category": {"type": "string"},
+                "lines": {"type": "array", "items": {"type": "object", "required": ["no", "name", "qty", "uom"], "properties": {
+                    "no": {"type": "integer"}, "name": {"type": "string"}, "qty": {"type": "number"}, "uom": {"type": "string"}}}},
+                "questionnaire": {"type": "array", "items": {"type": "string"}},
+                "gate_questions": {"type": "array", "items": {"type": "integer"}, "description": "0-based indexes of questions that must be 'yes' to clear quality"},
+                "terms": {"type": "object"}}}}
+
+
+def file_blocks(name, data):
+    """Turn an uploaded vendor file into model-readable content blocks."""
+    ext = name.lower().rsplit(".", 1)[-1]
+    b64 = lambda: base64.standard_b64encode(data).decode()
+    if ext == "pdf":
+        return [{"type": "document", "source": {"type": "base64", "media_type": "application/pdf", "data": b64()}}]
+    if ext in ("jpg", "jpeg", "png", "webp"):
+        mt = {"jpg": "image/jpeg", "jpeg": "image/jpeg", "png": "image/png", "webp": "image/webp"}[ext]
+        return [{"type": "image", "source": {"type": "base64", "media_type": mt, "data": b64()}}]
+    if ext in ("xlsx", "xlsm"):
+        import openpyxl
+        wb, out = openpyxl.load_workbook(io.BytesIO(data), data_only=True), []
+        for ws in wb:
+            out.append(f"## Sheet: {ws.title}")
+            for row in ws.iter_rows():
+                cells = [f"{c.coordinate}={c.value}" for c in row if c.value not in (None, "")]
+                if cells: out.append(" | ".join(cells))
+        return [{"type": "text", "text": "\n".join(out)}]
+    if ext == "docx":
+        import docx
+        d, out = docx.Document(io.BytesIO(data)), []
+        out += [p.text for p in d.paragraphs if p.text.strip()]
+        for t in d.tables:
+            out += [" | ".join(c.text for c in r.cells) for r in t.rows]
+        return [{"type": "text", "text": "\n".join(out)}]
+    return [{"type": "text", "text": data.decode("utf-8", "ignore")}]
+
+
+def build_frames(rfx, recs, fx, freight_pct=0.0, apply_rebate=False):
+    """recs: {file_key: extraction}. Returns (long_df, vendor_df). Deterministic; every flag is explained."""
+    gate = rfx.get("gate_questions", [])
+    rows = []
+    for rec in recs.values():
+        q = {l["line_no"]: l for l in rec.get("lines", [])}
+        for ln in rfx["lines"]:
+            x = q.get(ln["no"], {"status": "not_quoted", "confidence": "high", "evidence": "", "note": ""})
+            warns, unit = [], None
+            price, basis, cur = x.get("price"), x.get("basis", "unknown"), (x.get("currency") or "INR").upper().replace("₹", "INR").replace("RS", "INR")
+            if x["status"] in ("quoted", "inferred") and price is not None:
+                if basis not in DIV: warns.append("unit basis unknown")
+                elif ln["uom"] == "kg" and basis != "per_kg": warns.append(f"RFx unit is kg but vendor basis is {basis}")
+                elif ln["uom"] != "kg" and basis not in PIECE_BASES: warns.append(f"RFx unit is {ln['uom']} but vendor basis is {basis}")
+                elif cur not in ("INR", "USD"): warns.append(f"unsupported currency {cur}")
+                else:
+                    unit = price / DIV[basis] * (fx if cur == "USD" else 1)
+                    if cur == "USD": warns.append("converted at buyer FX assumption")
+            rows.append(dict(vendor=rec["vendor_name"], line_no=ln["no"], description=ln["name"], qty=ln["qty"], uom=ln["uom"],
+                             status=x["status"], confidence=x.get("confidence", "low"), price_native=price, currency=cur, basis=basis,
+                             unit_price_inr=unit, evidence=x.get("evidence", ""), note=x.get("note", ""), warns=warns))
+    df = pd.DataFrame(rows)
+    if df.empty: return df, pd.DataFrame()
+    med = df.groupby("line_no")["unit_price_inr"].agg(["median", "count"])
+    for i, r in df.iterrows():  # cross-vendor sanity check catches per-100 / per-kg slips
+        if r.unit_price_inr is not None and not pd.isna(r.unit_price_inr) and med.loc[r.line_no, "count"] >= 3:
+            ratio = r.unit_price_inr / med.loc[r.line_no, "median"]
+            if ratio < 0.6 or ratio > 1.6: df.at[i, "warns"] = r.warns + [f"{ratio:.2f}x the median of vendors - verify unit/basis"]
+    df["line_value_inr"] = df.unit_price_inr * df.qty
+    df["held_out"] = df.warns.apply(lambda w: any("verify" in f for f in w))  # suspected unit errors never enter totals
+    df.loc[df.held_out, "line_value_inr"] = np.nan
+    df["needs_review"] = df.apply(lambda r: r.confidence == "low" or r.status in ("unreadable", "inferred") or
+                                  any("verify" in f or "basis" in f for f in r.warns), axis=1)
+    vend = []
+    for rec in recs.values():
+        d, t = df[df.vendor == rec["vendor_name"]], rec.get("terms", {})
+        goods = d.line_value_inr.sum(skipna=True); n = int(d.line_value_inr.notna().sum()); held = int(d.held_out.sum())
+        reb = 0.0
+        if apply_rebate and t.get("rebate_pct") and goods >= (t.get("rebate_threshold_inr") or 0): reb = goods * t["rebate_pct"] / 100
+        fr = goods * freight_pct / 100 if t.get("freight") != "included" else 0.0
+        ans = {a["q_index"]: a["normalized"] for a in rec.get("questionnaire", [])}
+        g = [ans.get(i, "not_answered") for i in gate]
+        gstat = "Cleared" if g and all(v == "yes" for v in g) else "Not cleared" if "no" in g else "Unverified"
+        vend.append(dict(vendor=rec["vendor_name"], lines_quoted=n, held_out_for_verification=held, coverage=f"{n}/{len(rfx['lines'])}", goods_total_inr=goods,
+                         rebate_inr=reb, freight_assumed_inr=fr, landed_total_inr=goods - reb + fr, quality_gate=gstat,
+                         freight=t.get("freight", "unknown"), gst=t.get("gst", "unknown"), payment_days=t.get("payment_days"),
+                         rebate_text=t.get("rebate_text", ""), cells_needing_review=int(d.needs_review.sum()), issues="; ".join(rec.get("issues", []))))
+    return df, pd.DataFrame(vend)
+
+
+def run_python(code, ctx):
+    """Demo-grade sandbox for the analyst agent: runs model-written pandas on the extracted data."""
+    import matplotlib; matplotlib.use("Agg"); import matplotlib.pyplot as plt
+    safe = {k: __builtins__[k] if isinstance(__builtins__, dict) else getattr(__builtins__, k)
+            for k in ("len", "range", "min", "max", "sum", "round", "sorted", "list", "dict", "set", "enumerate", "zip", "abs", "str", "float", "int", "print", "any", "all")}
+    env = dict(ctx, pd=pd, np=np, plt=plt, result=None, fig=None)
+    buf = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(buf): exec(code, {"__builtins__": safe}, env)
+        out = (buf.getvalue() or "")[:4000]
+        res = env.get("result")
+        if isinstance(res, pd.DataFrame): out += "\nresult (first 40 rows):\n" + res.head(40).to_string()
+        elif res is not None: out += "\nresult: " + str(res)[:3000]
+        return out or "(no output - assign to `result` or print)", res, env.get("fig")
+    except Exception as e:
+        return f"ERROR: {type(e).__name__}: {e}", None, None

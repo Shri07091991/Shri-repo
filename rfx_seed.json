@@ -1,0 +1,195 @@
+{
+ "category": "Corrugated packaging",
+ "lines": [
+  {
+   "no": 1,
+   "name": "RSC carton, 3-ply, 300x200x150 mm",
+   "qty": 12000,
+   "uom": "pcs"
+  },
+  {
+   "no": 2,
+   "name": "RSC carton, 3-ply, 350x250x200 mm",
+   "qty": 10000,
+   "uom": "pcs"
+  },
+  {
+   "no": 3,
+   "name": "RSC carton, 3-ply, 400x300x250 mm",
+   "qty": 8000,
+   "uom": "pcs"
+  },
+  {
+   "no": 4,
+   "name": "RSC carton, 3-ply, 450x300x300 mm",
+   "qty": 6000,
+   "uom": "pcs"
+  },
+  {
+   "no": 5,
+   "name": "RSC carton, 3-ply, 500x350x300 mm",
+   "qty": 6000,
+   "uom": "pcs"
+  },
+  {
+   "no": 6,
+   "name": "RSC carton, 3-ply, 300x300x300 mm",
+   "qty": 5000,
+   "uom": "pcs"
+  },
+  {
+   "no": 7,
+   "name": "RSC carton, 3-ply, 250x200x150 mm",
+   "qty": 15000,
+   "uom": "pcs"
+  },
+  {
+   "no": 8,
+   "name": "RSC carton, 3-ply, 600x400x350 mm",
+   "qty": 3000,
+   "uom": "pcs"
+  },
+  {
+   "no": 9,
+   "name": "RSC carton, 3-ply, 400x400x400 mm",
+   "qty": 2500,
+   "uom": "pcs"
+  },
+  {
+   "no": 10,
+   "name": "RSC carton, 3-ply, 550x350x250 mm",
+   "qty": 4000,
+   "uom": "pcs"
+  },
+  {
+   "no": 11,
+   "name": "RSC carton, 5-ply, 500x400x400 mm",
+   "qty": 5000,
+   "uom": "pcs"
+  },
+  {
+   "no": 12,
+   "name": "RSC carton, 5-ply, 600x450x400 mm",
+   "qty": 4000,
+   "uom": "pcs"
+  },
+  {
+   "no": 13,
+   "name": "RSC carton, 5-ply, 600x400x500 mm",
+   "qty": 4000,
+   "uom": "pcs"
+  },
+  {
+   "no": 14,
+   "name": "RSC carton, 5-ply, 700x500x450 mm",
+   "qty": 3000,
+   "uom": "pcs"
+  },
+  {
+   "no": 15,
+   "name": "RSC carton, 5-ply, 450x450x450 mm",
+   "qty": 3500,
+   "uom": "pcs"
+  },
+  {
+   "no": 16,
+   "name": "RSC carton, 5-ply, 800x500x500 mm",
+   "qty": 2000,
+   "uom": "pcs"
+  },
+  {
+   "no": 17,
+   "name": "RSC carton, 5-ply, 550x450x350 mm",
+   "qty": 4500,
+   "uom": "pcs"
+  },
+  {
+   "no": 18,
+   "name": "RSC carton, 5-ply, 650x450x450 mm",
+   "qty": 3000,
+   "uom": "pcs"
+  },
+  {
+   "no": 19,
+   "name": "RSC carton, 5-ply, 900x600x500 mm",
+   "qty": 1500,
+   "uom": "pcs"
+  },
+  {
+   "no": 20,
+   "name": "RSC carton, 5-ply, 750x500x400 mm",
+   "qty": 2500,
+   "uom": "pcs"
+  },
+  {
+   "no": 21,
+   "name": "Pizza box 12\" (305x305x40 mm), 3-ply E-flute",
+   "qty": 20000,
+   "uom": "pcs"
+  },
+  {
+   "no": 22,
+   "name": "Pizza box 10\" (254x254x40 mm), 3-ply E-flute",
+   "qty": 20000,
+   "uom": "pcs"
+  },
+  {
+   "no": 23,
+   "name": "Mailer box 300x250x80 mm, 3-ply",
+   "qty": 10000,
+   "uom": "pcs"
+  },
+  {
+   "no": 24,
+   "name": "Mailer box 400x300x120 mm, 5-ply",
+   "qty": 8000,
+   "uom": "pcs"
+  },
+  {
+   "no": 25,
+   "name": "Layer pad 580x380 mm, 5-ply",
+   "qty": 30000,
+   "uom": "pcs"
+  },
+  {
+   "no": 26,
+   "name": "Partition set, 6-cell, for 500x350x300 carton, 5-ply",
+   "qty": 12000,
+   "uom": "sets"
+  },
+  {
+   "no": 27,
+   "name": "Corrugated sheet, 3-ply, 1000x1200 mm",
+   "qty": 8000,
+   "uom": "kg"
+  },
+  {
+   "no": 28,
+   "name": "Corrugated sheet, 3-ply, 1200x1500 mm",
+   "qty": 6000,
+   "uom": "kg"
+  },
+  {
+   "no": 29,
+   "name": "Corrugated sheet, 5-ply, 1000x1200 mm",
+   "qty": 12000,
+   "uom": "kg"
+  },
+  {
+   "no": 30,
+   "name": "Corrugated sheet, 5-ply, 1200x1500 mm",
+   "qty": 9000,
+   "uom": "kg"
+  }
+ ],
+ "questionnaire": [
+  "ISO 9001 certified?",
+  "FSC/PEFC?",
+  "BCT/ECT per lot?",
+  "Monthly capacity",
+  "Lead time",
+  "Sample approval in 7 days?",
+  "Payment terms"
+ ],
+ "quality_gate": "ISO 9001 = Yes AND BCT/ECT per lot = Yes"
+}
