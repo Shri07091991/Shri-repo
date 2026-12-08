@@ -169,6 +169,15 @@ price is null when not quoted or unreadable."""
 REF_RULE = ("\n\nIMPORTANT about the reference price list: it holds ONE vendor's earlier PO rates (named below). Use it ONLY if THIS vendor's own response explicitly says to reuse "
             "earlier/last-year rates AND the response is from that vendor. NEVER use it to fill gaps, unreadable cells or missing lines for any other vendor.")
 EXTRACT_PROMPT_JSON = EXTRACT_PROMPT.replace("Always finish by calling record_quote.", EXTRACT_SHAPE)
+TABLE_RULES = """
+
+Rules for photos and scans of tables or rate cards:
+- The page may be tilted, so a price can sit visibly higher or lower than its label. Match every price to its row by following the ruled line or shaded band, or by the printed row number. NEVER match by horizontal pixel height.
+- If rows have printed numbers, every number from first to last has a price (or an obscured mark). Do not report the last row as missing unless it is truly absent, and report an obscured price on the exact row where the mark sits.
+- Before answering, count the rows and the prices; if the counts differ, say so in issues.
+- For these tables, copy the printed row number and label next to the price into evidence (e.g. "row 12 '600x450x400 5P' -> price obscured").
+General rule: mark a line quoted only if you can point to the vendor's own words or cell for that exact item. If you are unsure which item a price belongs to, use not_quoted or low confidence, never a guess."""
+EXTRACT_PROMPT_JSON += TABLE_RULES
 
 
 def jparse(text):
