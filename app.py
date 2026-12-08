@@ -41,7 +41,7 @@ def hist_of(msgs, key):
 S = st.session_state
 S.setdefault("rfx", json.loads((HERE / "rfx_seed.json").read_text()) if (HERE / "rfx_seed.json").exists() else {"category": "", "lines": [], "questionnaire": [], "terms": {}})
 S["rfx"].setdefault("gate_questions", [0, 2])
-for k, v in dict(copilot=[], recs={}, analyst=[], ref="", sent=False, last_result=None, last_fig=None).items(): S.setdefault(k, v)
+for k, v in dict(copilot=[], recs={}, analyst=[], ref="", sent=False, last_result=None, last_fig=None, errors={}).items(): S.setdefault(k, v)
 
 st.sidebar.title("Quote Spreadsheet, killed")
 page = st.sidebar.radio("Flow", ["1 · RFx co-pilot", "2 · Vendor inbox", "3 · Comparison", "4 · Analyst"])
@@ -86,6 +86,7 @@ elif page.startswith("2"):
     if ref: S["ref"] = ref.getvalue().decode("utf-8", "ignore"); S["ref_name"] = ref.name
     files = st.file_uploader("Drop vendor responses (xlsx, pdf, docx, jpg/png, eml, txt)", accept_multiple_files=True)
     if files and st.button("Read all responses", type="primary"):
+        S["errors"] = {}
         for f in files:
             data = f.getvalue()
             if "attachment" in f.name.lower(): continue  # supporting docs are listed, not priced
@@ -102,11 +103,13 @@ elif page.startswith("2"):
                     raw = gen([types.Content(role="user", parts=to_parts(content))], json_out=True)
                     rec = core.clean_record(core.jparse(raw))
                 except Exception as e:
-                    st.error(f"Could not read {f.name}: {type(e).__name__}: {str(e)[:300]}. Try again in a minute (free-tier limit) or re-upload."); continue
+                    S["errors"][f.name] = f"{type(e).__name__}: {str(e)[:1500]}"; continue
                 taken = {r["vendor_name"] for k, r in S["recs"].items() if k != f.name}
                 if rec["vendor_name"] in taken: rec["vendor_name"] += f" ({f.name.split('_')[0]})"
                 cp.write_text(json.dumps(rec)); S["recs"][f.name] = rec
         st.rerun()
+    for n, m in S["errors"].items():  # kept in session state so they survive the page rerun
+        st.error(f"Could not read {n}\n\n{m}")
     for name, rec in S["recs"].items():
         n_ok = sum(l["status"] in ("quoted", "inferred") for l in rec["lines"])
         with st.expander(f"{rec['vendor_name']}  ·  {name}  ·  {n_ok}/{len(S['rfx']['lines'])} lines priced"):
