@@ -14,7 +14,8 @@ MODEL = _secret("GEMINI_MODEL") or "gemini-3.5-flash-lite"  # free-tier friendly
 FALLBACKS = [m for m in ("gemini-3.1-flash-lite", "gemini-3.5-flash") if m != MODEL]
 HERE = Path(__file__).parent
 CACHE = HERE / ".cache"; CACHE.mkdir(exist_ok=True)
-st.set_page_config(page_title="Kill the Quote Spreadsheet", layout="wide")
+APP_NAME = "QuoteLens"  # change this one line to rename the tool
+st.set_page_config(page_title=f"{APP_NAME} | RFx to award", layout="wide")
 
 try: KEY = st.secrets["GEMINI_API_KEY"]
 except Exception: KEY = os.getenv("GEMINI_API_KEY")
@@ -54,7 +55,8 @@ S.setdefault("rfx", json.loads((HERE / "rfx_seed.json").read_text()) if (HERE / 
 S["rfx"].setdefault("gate_questions", [0, 2])
 for k, v in dict(copilot=[], recs={}, analyst=[], ref="", sent=False, last_result=None, last_fig=None, errors={}).items(): S.setdefault(k, v)
 
-st.sidebar.title("Quote Spreadsheet, killed")
+st.sidebar.title(APP_NAME)
+st.sidebar.caption("From RFx to a defensible award")
 page = st.sidebar.radio("Flow", ["1 · RFx co-pilot", "2 · Vendor inbox", "3 · Comparison", "4 · Analyst"])
 st.sidebar.subheader("Buyer assumptions")
 fx = st.sidebar.number_input("INR per USD (vendor didn't state one)", 50.0, 150.0, 88.0, 0.5)
