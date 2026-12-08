@@ -81,6 +81,11 @@ def file_blocks(name, data):
     return [{"type": "text", "text": data.decode("utf-8", "ignore")}]
 
 
+import re
+_DIM = re.compile(r"\d{2,4}\s*[x×]\s*\d{2,4}(?:\s*[x×]\s*\d{2,4})?", re.I)
+def _dims(s): return {re.sub(r"\s", "", m.group(0).lower().replace("×", "x")) for m in _DIM.finditer(s or "")}
+
+
 def norm_cur(s):
     s = str(s or "INR").upper()
     if "USD" in s or "$" in s or "DOLLAR" in s: return "USD"
@@ -106,6 +111,9 @@ def build_frames(rfx, recs, fx, freight_pct=0.0, apply_rebate=False):
                 else:
                     unit = price / DIV[basis] * (fx if cur == "USD" else 1)
                     if cur == "USD": warns.append("converted at buyer FX assumption")
+            want, got = _dims(ln["name"]), _dims(x.get("evidence", ""))
+            if unit is not None and want and got and not (want & got):  # evidence quotes a different item than the line it priced
+                warns.append(f"evidence cites {sorted(got)[0]}, not {sorted(want)[0]} - verify item match")
             rows.append(dict(vendor=rec["vendor_name"], line_no=ln["no"], description=ln["name"], qty=ln["qty"], uom=ln["uom"],
                              status=x["status"], confidence=x.get("confidence", "low"), price_native=price, currency=cur, basis=basis,
                              unit_price_inr=unit, evidence=x.get("evidence", ""), note=x.get("note", ""), warns=warns))
@@ -176,7 +184,7 @@ Rules for photos and scans of tables or rate cards:
 - If rows have printed numbers, every number from first to last has a price (or an obscured mark). Do not report the last row as missing unless it is truly absent, and report an obscured price on the exact row where the mark sits.
 - Before answering, count the rows and the prices; if the counts differ, say so in issues.
 - For these tables, copy the printed row number and label next to the price into evidence (e.g. "row 12 '600x450x400 5P' -> price obscured").
-General rule: mark a line quoted only if you can point to the vendor's own words or cell for that exact item. If you are unsure which item a price belongs to, use not_quoted or low confidence, never a guess."""
+General rule: evidence MUST begin with the vendor's own label for THAT exact item, in quotes, plus where it is, e.g. "'550x450x350 5P' @ row 17" or "'RSC 300x200x150' @ cell A6". Mark a line quoted only if you can point to the vendor's own words or cell for that exact item. If you are unsure which item a price belongs to, use not_quoted or low confidence, never a guess."""
 EXTRACT_PROMPT_JSON += TABLE_RULES
 
 
