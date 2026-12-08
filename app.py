@@ -7,7 +7,11 @@ from google import genai
 from google.genai import types
 import core
 
-MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
+def _secret(k):
+    try: return st.secrets[k]
+    except Exception: return os.getenv(k)
+MODEL = _secret("GEMINI_MODEL") or "gemini-3.5-flash-lite"  # free-tier friendly; override in Secrets
+FALLBACKS = [m for m in ("gemini-3.1-flash-lite", "gemini-3.5-flash") if m != MODEL]
 HERE = Path(__file__).parent
 CACHE = HERE / ".cache"; CACHE.mkdir(exist_ok=True)
 st.set_page_config(page_title="Kill the Quote Spreadsheet", layout="wide")
@@ -23,11 +27,18 @@ def gen(contents, system=None, tools=None, json_out=False):
     cfg = types.GenerateContentConfig(system_instruction=system, tools=tools, temperature=0.1, max_output_tokens=24000,
                                       response_mime_type="application/json" if json_out else None,
                                       automatic_function_calling=types.AutomaticFunctionCallingConfig(maximum_remote_calls=8) if tools else None)
-    for i in range(4):
-        try: return client.models.generate_content(model=MODEL, contents=contents, config=cfg).text or ""
-        except Exception as e:
-            if ("429" in str(e) or "503" in str(e)) and i < 3: time.sleep(20 * (i + 1)); continue
-            raise
+    last = None
+    for model in [MODEL] + FALLBACKS:
+        for i in range(3):
+            try: return client.models.generate_content(model=model, contents=contents, config=cfg).text or ""
+            except Exception as e:
+                last = e; msg = str(e)
+                if "404" in msg or "NOT_FOUND" in msg: break  # retired/unavailable model: try the next one
+                if "429" in msg or "503" in msg or "UNAVAILABLE" in msg or "RESOURCE_EXHAUSTED" in msg:
+                    if i < 2: time.sleep(15 * (i + 1)); continue  # brief wait, then retry the same model
+                    break  # still busy/limited: fall through to the next model
+                raise
+    raise last
 
 
 def to_parts(blocks):
